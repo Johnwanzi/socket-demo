@@ -10,11 +10,17 @@ set(CMAKE_C_STANDARD_REQUIRED True)
 # Add compilation options
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra")
 
+# Add include directories
+include_directories(protocol)
+
 # Create executable
 add_executable(socket_comm 
     main.c
     server.c
     client.c
+    protocol/crc8.c
+    protocol/kfifo.c
+    protocol/protocol.c
 )
 
 # Link pthread library (multithreading support)

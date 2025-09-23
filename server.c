@@ -8,13 +8,65 @@
 #include <pthread.h>
 #include <fcntl.h>
 #include <errno.h>
+#include "protocol.h"
+#include "proto_config.h"
 
 #define PORT 8080
 #define BUFFER_SIZE 1024
 
+static uint8_t socket_server_recv_buf[4096];
+
 // Global variables for inter-thread communication
 int client_socket = 0;
 int server_running = 1;
+
+int socket_server_send(uint8_t *data, uint16_t len)
+{
+    return send(client_socket, data, len, 0);
+}
+
+int socket_server_recv_handler(uint8_t *data, uint16_t len)
+{
+    printf("Received message from client: %.*s\n", len, data);
+    return 0;
+}
+
+static proto_channel_t g_socket_chan = {
+    .name = "socket-server",
+    .chan_id = CHANNEL_SOCKET,
+    .fifo_buf = socket_server_recv_buf,
+    .fifo_size = sizeof(socket_server_recv_buf),
+    .send_cb = socket_server_send,
+    .cmd_handler = socket_server_recv_handler
+};
+
+void* server_proto_recv_messages(void* arg) 
+{
+    (void)arg; // Avoid unused parameter warning
+    char buffer[BUFFER_SIZE];
+    
+    while (server_running) {
+        memset(buffer, 0, BUFFER_SIZE);
+        
+        int valread = read(client_socket, buffer, BUFFER_SIZE);
+        if (valread <= 0) {
+            printf("\nServer disconnected\n");
+            server_running = 0;
+            break;
+        }
+
+        proto_chan_recv(CHANNEL_SOCKET, (const uint8_t*)buffer, valread);
+        proto_data_unpack();
+    }
+    
+    return NULL;
+}
+
+void server_proto_init(void)
+{
+    PROTO_CHANNEL_LIST_DEFINE(socket_list, g_socket_chan);
+    proto_channel_register(&socket_list);
+}
 
 // Thread function for receiving client messages
 void* server_receive_messages(void* arg) {
@@ -155,17 +207,29 @@ int start_server() {
         client_socket = new_socket;
         server_running = 1;  // Reset running status
         
+        // Initialize protocol for this client connection
+        server_proto_init();
+        
         printf("Client connected successfully!\n");
+        printf("Protocol initialized for client connection.\n");
         printf("Bidirectional messaging enabled (type 'quit' to disconnect current connection):\n");
 
         // Create receive and send threads
         pthread_t receive_thread, send_thread;
         
+        #if defined(TEST_ECHO)
         if (pthread_create(&receive_thread, NULL, server_receive_messages, NULL) != 0) {
             perror("Failed to create receive thread");
             close(new_socket);
             continue;
         }
+        #else
+        if (pthread_create(&receive_thread, NULL, server_proto_recv_messages, NULL) != 0) {
+            perror("Failed to create receive thread");
+            close(new_socket);
+            continue;
+        }
+        #endif
 
         if (pthread_create(&send_thread, NULL, server_send_messages, NULL) != 0) {
             perror("Failed to create send thread");
