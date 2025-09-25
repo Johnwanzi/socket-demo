@@ -5,10 +5,15 @@
 #include <sys/time.h>
 #include <stdio.h>
 
-#define PROTO_FRAME_MAX_LEN       256
+#define PROTO_STATUS_MONITOR_ENABLE  1
 
-#define proto_printf(fmt, arg...) printf(fmt, ##arg)
-#define proto_debug(fmt, arg...)  printf(fmt, ##arg)
+#define PROTO_FRAME_MAX_LEN          256
+#define PROTO_FRAME_CACHE_NUM        10
+#define PROTO_FRAME_CACHE_TIMEOUT_MS 300
+#define PROTO_DUPLICATE_FILTER_NUM   20
+
+#define proto_printf(fmt, arg...)    printf(fmt, ##arg)
+#define proto_debug(fmt, arg...)     printf(fmt, ##arg)
 
 /* Channel define */
 enum {

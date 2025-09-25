@@ -16,10 +16,6 @@
 #define PROTO_FRAME_CACHE_NUM 10
 #endif
 
-#ifndef PROTO_FRAME_CACHE_SIZE
-#define PROTO_FRAME_CACHE_SIZE 255
-#endif
-
 #ifndef PROTO_FRAME_CACHE_TIMEOUT_MS
 #define PROTO_FRAME_CACHE_TIMEOUT_MS 300
 #endif
@@ -29,6 +25,11 @@
 #define PROTO_DUPLICATE_FILTER_NUM 20
 #endif
 
+#ifndef PROTO_STATUS_MONITOR_ENABLE
+#define PROTO_STATUS_MONITOR_ENABLE 0
+#endif
+
+#define PROTO_FRAME_CACHE_SIZE       PROTO_FRAME_MAX_LEN
 #define SEQ_TIME_SIZE                5
 #define PROTO_FRAME_CACHE_MONITOR_MS 100
 
@@ -43,6 +44,10 @@ enum proto_data_type_e {
     PROTO_DATA_TYPE_ACK
 };
 
+#if (PROTO_STATUS_MONITOR_ENABLE)
+static uint8_t  g_max_cache_req_num      = 0;
+#endif
+
 static uint16_t proto_get_channel_id(uint8_t router);
 static int      proto_ack_send(data_frame_t *frame);
 
@@ -50,16 +55,17 @@ static int      proto_ack_send(data_frame_t *frame);
 static proto_channel_list_t *g_proto_chan_list = NULL;
 
 static volatile uint8_t global_seq = 0;
-static uint8_t          frame_req_cache_buf[PROTO_FRAME_CACHE_NUM * (PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE)];
-static uint8_t          frame_dup_cache_buf[PROTO_DUPLICATE_FILTER_NUM * SEQ_TIME_SIZE];
+static uint8_t          frame_req_cache_buf[PROTO_FRAME_CACHE_NUM * (PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE)]; /* seq + time_ms + data */
+static uint8_t          frame_dup_cache_buf[PROTO_DUPLICATE_FILTER_NUM * SEQ_TIME_SIZE];                       /* seq + time_ms */
 
 // seq = 0 means that this frame can be recoverd
 static void data_frame_cache_req(uint8_t seq, uint8_t *data, uint16_t len)
 {
-    uint8_t  cached = 0;
-    uint32_t cur_ms = proto_get_time_ms();
+    uint8_t  cached          = 0;
+    uint16_t cache_unit_size = PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE;
+    uint32_t cur_ms          = proto_get_time_ms();
 
-    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * (PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE); i = i + PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE) {
+    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * cache_unit_size; i = i + cache_unit_size) {
         if (frame_req_cache_buf[i] == 0 && frame_req_cache_buf[i] != seq && cached == 0) {
             // Check bounds to prevent buffer overflow
             if (len > PROTO_FRAME_CACHE_SIZE) {
@@ -72,15 +78,31 @@ static void data_frame_cache_req(uint8_t seq, uint8_t *data, uint16_t len)
             memcpy(frame_req_cache_buf + i + 1, &cur_ms, sizeof(cur_ms));
             memcpy(frame_req_cache_buf + i + SEQ_TIME_SIZE, data, len);
 
+            proto_debug("cache new seq %d at idx %d\n", seq, i / cache_unit_size);
+
             break;
         }
     }
+
+#if (PROTO_STATUS_MONITOR_ENABLE)
+    uint8_t cur_num = 0;
+    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * cache_unit_size; i = i + cache_unit_size) {
+        if (frame_req_cache_buf[i] != 0) {
+            cur_num++;
+        }
+    }
+
+    g_max_cache_req_num = g_max_cache_req_num > cur_num ? g_max_cache_req_num : cur_num;
+#endif
 }
 
 static void data_frame_cache_del_req(uint8_t seq)
 {
-    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * (PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE); i = i + PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE) {
+    uint16_t cache_unit_size = PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE;
+
+    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * cache_unit_size; i = i + cache_unit_size) {
         if (frame_req_cache_buf[i] == seq) {
+            proto_debug("del peer ack seq %d at idx %d\n", seq, i / cache_unit_size);
             frame_req_cache_buf[i] = 0;
             break;
         }
@@ -94,11 +116,13 @@ static int data_frame_dup_filter(uint8_t seq)
 
     for (int i = 0; i < PROTO_DUPLICATE_FILTER_NUM * SEQ_TIME_SIZE; i = i + SEQ_TIME_SIZE) {
         if (frame_dup_cache_buf[i] == seq) {
+            proto_printf("dup packet %d-%d", i / SEQ_TIME_SIZE, seq);
             return -1;
         }
     }
 
     // new frame, cache it
+    proto_debug("cache peer new seq %d at idx %d\n", seq, dup_idx);
     frame_dup_cache_buf[dup_idx * SEQ_TIME_SIZE] = seq;
     memcpy(frame_dup_cache_buf + dup_idx * SEQ_TIME_SIZE + 1, &cur_ms, sizeof(cur_ms));
     dup_idx = (dup_idx + 1) % PROTO_DUPLICATE_FILTER_NUM;
@@ -152,7 +176,7 @@ static void data_frame_unpack(proto_channel_t *channel)
                     channel->unpack_step = UNPACK_PREHEAD;
                 } else {
                     fifo_pop(fifo, 1);
-                    proto_debug("unpack[%s] sof err, pop %02X", channel->name, pre->sof);
+                    proto_printf("unpack[%s] sof err, pop %02X\n", channel->name, pre->sof);
                 }
                 break;
 
@@ -166,7 +190,7 @@ static void data_frame_unpack(proto_channel_t *channel)
                     channel->unpack_step = UNPACK_BODY;
                 } else {
                     fifo_pop(fifo, 1);
-                    proto_printf("unpack[%s] crc8 err, pop %02X", channel->name, pre->sof);
+                    proto_printf("unpack[%s] crc8 err, pop %02X\n", channel->name, pre->sof);
                     channel->unpack_step = UNPACK_SOF;
                 }
                 break;
@@ -182,13 +206,13 @@ static void data_frame_unpack(proto_channel_t *channel)
                     /* get a correct pack here */
                     fifo_pop(fifo, pre->len);
 
-                    proto_debug("unpack[%s] pack ok, len %d", channel->name, pre->len);
+                    proto_debug("unpack[%s] pack ok, len %d seq %d\n", channel->name, pre->len, frame->seq);
 
                     // TODO: for router case
                     data_process_handler(frame);
                 } else {
                     fifo_pop(fifo, 1);
-                    proto_printf("unpack[%s] crc16 err, pop %02X", channel->name, unpack_buf[0]);
+                    proto_printf("unpack[%s] crc16 err, pop %02X\n", channel->name, unpack_buf[0]);
                 }
 
                 channel->unpack_step = UNPACK_SOF;
@@ -224,15 +248,19 @@ static int proto_send_by_channel(uint16_t channel_id, uint8_t *data, uint16_t le
 
 static int proto_ack_send(data_frame_t *frame)
 {
-    uint8_t chan_id                       = 0;
-    uint8_t pack_buf[PROTO_HEAD_CRC_SIZE] = {0};
+    uint8_t      chan_id                       = 0;
+    data_frame_t head                          = {0};
+    uint8_t      pack_buf[PROTO_HEAD_CRC_SIZE] = {0};
 
     chan_id = proto_get_channel_id(frame->router);
 
-    frame->attr.packet_type = PROTO_DATA_TYPE_ACK;
-    frame->len              = PROTO_HEAD_CRC_SIZE;
-    frame->router           = ((frame->router & 0x0F) << 4) | ((frame->router & 0xF0) >> 4);
-    memcpy(pack_buf, frame, PROTO_HEAD_CRC_SIZE);
+    head.sof              = PROTO_HEAD_SOF;
+    head.len              = PROTO_HEAD_CRC_SIZE;
+    head.attr.packet_type = PROTO_DATA_TYPE_ACK;
+    head.router           = ((frame->router & 0x0F) << 4) | ((frame->router & 0xF0) >> 4);
+    head.seq              = frame->seq;
+
+    memcpy(pack_buf, &head, sizeof(head));
     proto_crc8_append(pack_buf, PROTO_PRE_HEAD_SIZE);
     proto_crc8_append(pack_buf, PROTO_HEAD_CRC_SIZE);
 
@@ -241,21 +269,23 @@ static int proto_ack_send(data_frame_t *frame)
 
 static void proto_cache_manage(void)
 {
-    static uint32_t last_ms = 0;
-    uint32_t        cur_ms  = proto_get_time_ms();
+    static uint32_t last_ms         = 0;
+    uint32_t        cur_ms          = proto_get_time_ms();
+    uint16_t        cache_unit_size = PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE;
 
     if (cur_ms - last_ms < PROTO_FRAME_CACHE_MONITOR_MS) {
         return;
     }
 
-    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * (PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE); i = i + PROTO_FRAME_CACHE_SIZE + SEQ_TIME_SIZE) {
+    for (int i = 0; i < PROTO_FRAME_CACHE_NUM * cache_unit_size; i = i + cache_unit_size) {
         uint32_t frame_ms = 0;
         memcpy(&frame_ms, frame_req_cache_buf + i + 1, sizeof(frame_ms));
 
-        if (cur_ms - frame_ms > PROTO_FRAME_CACHE_TIMEOUT_MS) {
-            data_frame_t *frame   = (data_frame_t *)(frame_req_cache_buf + i + 1);
+        if (frame_req_cache_buf[i] && cur_ms - frame_ms > PROTO_FRAME_CACHE_TIMEOUT_MS) {
+            data_frame_t *frame   = (data_frame_t *)(frame_req_cache_buf + i + SEQ_TIME_SIZE);
             uint16_t      chan_id = proto_get_channel_id(frame->router);
-            proto_send_by_channel(chan_id, frame_req_cache_buf + i + 1, frame->len);
+            proto_send_by_channel(chan_id, frame_req_cache_buf + i + SEQ_TIME_SIZE, frame->len);
+            proto_printf("cache timeout, send %d length %d\n", frame->seq, frame->len);
             frame_req_cache_buf[i] = 0;
         }
     }
@@ -282,7 +312,9 @@ int proto_send(uint8_t *data, uint16_t len, uint8_t router)
     head.len              = len + PROTO_HEAD_CRC_SIZE;
     head.router           = router;
     head.attr.packet_type = PROTO_DATA_TYPE_REQ_RSP;
-    head.seq              = (++global_seq) ? global_seq : 1;
+
+    global_seq = (++global_seq) ? global_seq : 1;
+    head.seq   = global_seq;
 
     memcpy(pack_buf, &head, sizeof(data_frame_t));
     memcpy(pack_buf + sizeof(data_frame_t), data, len);
@@ -313,7 +345,7 @@ int proto_chan_recv(uint16_t channel_id, const uint8_t *data, uint16_t len)
     }
 
     if ((in_len = fifo_in(fifo, data, len)) != len) {
-        proto_printf("chan %d fifo overflow %d!=%d", channel_id, in_len, len);
+        proto_printf("chan %d fifo overflow %d!=%d\n", channel_id, in_len, len);
     }
 
     return in_len;
@@ -362,3 +394,10 @@ int proto_channel_register(proto_channel_list_t *chan_in)
 
     return ret;
 }
+
+#if (PROTO_STATUS_MONITOR_ENABLE)
+void proto_status_monitor(void)
+{
+    proto_printf("proto status: max cache req %d\n", g_max_cache_req_num);
+}
+#endif
