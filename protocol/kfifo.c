@@ -67,7 +67,7 @@ unsigned int fifo_in_byte(fifo_t *fifo, unsigned char data)
     unsigned int off = fifo->in;
     off &= fifo->mask;
 
-    *(unsigned char *)(fifo->data + off) = data;
+    *((unsigned char *)(fifo->data) + off) = data;
     fifo->in++;
     return 1;
 }
