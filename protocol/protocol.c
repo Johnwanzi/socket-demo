@@ -40,7 +40,7 @@ enum proto_unpack_step_e {
 };
 
 enum proto_data_type_e {
-    PROTO_DATA_TYPE_REQ_RSP = 0,
+    PROTO_DATA_TYPE_PACKET = 0,
     PROTO_DATA_TYPE_ACK
 };
 
@@ -135,11 +135,12 @@ static void data_process_req_handler(data_frame_t *frame)
     proto_channel_list_t *list    = g_proto_chan_list;
     uint8_t              *data    = (uint8_t *)frame->data;
     uint16_t              len     = frame->len - PROTO_HEAD_CRC_SIZE;
+    uint8_t               packet_src = frame->attr.packet_src;
     uint8_t               chan_id = proto_get_channel_id(frame->router);
 
     while (list != NULL) {
         if (chan_id == list->chan->chan_id && list->chan->cmd_handler) {
-            list->chan->cmd_handler(data, len);
+            list->chan->cmd_handler(data, len, packet_src);
             break;
         }
         list = list->next;
@@ -149,7 +150,7 @@ static void data_process_req_handler(data_frame_t *frame)
 static void data_process_handler(data_frame_t *frame)
 {
     // receive a request/response frame
-    if (frame->attr.packet_type == PROTO_DATA_TYPE_REQ_RSP) {
+    if (frame->attr.packet_type == PROTO_DATA_TYPE_PACKET) {
         if (data_frame_dup_filter(frame->seq) == 0) {
             proto_ack_send(frame);
             data_process_req_handler(frame);
@@ -300,7 +301,7 @@ static void proto_cache_manage(void)
     }
 }
 
-int proto_send(uint8_t *data, uint16_t len, uint8_t router)
+int proto_send_with_router(uint8_t *data, uint16_t len, uint8_t packet_src, uint8_t router)
 {
     uint8_t      chan_id                       = 0;
     uint8_t      pack_buf[PROTO_FRAME_MAX_LEN] = {0};
@@ -311,7 +312,8 @@ int proto_send(uint8_t *data, uint16_t len, uint8_t router)
     head.sof              = PROTO_HEAD_SOF;
     head.len              = len + PROTO_HEAD_CRC_SIZE;
     head.router           = router;
-    head.attr.packet_type = PROTO_DATA_TYPE_REQ_RSP;
+    head.attr.packet_type = PROTO_DATA_TYPE_PACKET;
+    head.attr.packet_src  = packet_src & 0x0F;
 
     global_seq = (++global_seq) ? global_seq : 1;
     head.seq   = global_seq;
@@ -324,6 +326,30 @@ int proto_send(uint8_t *data, uint16_t len, uint8_t router)
     data_frame_cache_req(head.seq, pack_buf, head.len);
 
     return proto_send_by_channel(chan_id, pack_buf, head.len);
+}
+
+int proto_send(uint8_t *data, uint16_t len, uint8_t packet_src)
+{
+    uint8_t      pack_buf[PROTO_FRAME_MAX_LEN] = {0};
+    data_frame_t head                          = {0};
+
+    head.sof              = PROTO_HEAD_SOF;
+    head.len              = len + PROTO_HEAD_CRC_SIZE;
+    head.router           = 0;
+    head.attr.packet_type = PROTO_DATA_TYPE_PACKET;
+    head.attr.packet_src  = packet_src & 0x0F;
+
+    global_seq = (++global_seq) ? global_seq : 1;
+    head.seq   = global_seq;
+
+    memcpy(pack_buf, &head, sizeof(data_frame_t));
+    memcpy(pack_buf + sizeof(data_frame_t), data, len);
+    proto_crc8_append(pack_buf, PROTO_PRE_HEAD_SIZE);
+    proto_crc8_append(pack_buf, head.len);
+
+    data_frame_cache_req(head.seq, pack_buf, head.len);
+
+    return proto_send_by_channel(0, pack_buf, head.len);
 }
 
 int proto_chan_recv(uint16_t channel_id, const uint8_t *data, uint16_t len)

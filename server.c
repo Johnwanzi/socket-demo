@@ -12,7 +12,7 @@
 #include "proto_config.h"
 
 #define PORT 8080
-#define BUFFER_SIZE 1024
+#define BUFFER_SIZE 4096
 
 static uint8_t socket_server_recv_buf[4096];
 
@@ -20,15 +20,20 @@ static uint8_t socket_server_recv_buf[4096];
 int client_socket = 0;
 int server_running = 1;
 
+static pthread_mutex_t server_send_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 int socket_server_send(uint8_t *data, uint16_t len)
 {
-    return send(client_socket, data, len, 0);
+    pthread_mutex_lock(&server_send_mutex);
+    int result = send(client_socket, data, len, 0);
+    pthread_mutex_unlock(&server_send_mutex);
+    return result;
 }
 
-int socket_server_recv_handler(uint8_t *data, uint16_t len)
+int socket_server_recv_handler(uint8_t *data, uint16_t len, uint8_t packet_src)
 {
-    printf("Received message from client: %.*s\n", len, data);
-    return 0;
+    printf("Received message %d from client: %s\n", len, data);
+    return proto_send((uint8_t*)data, len, 0);
 }
 
 static proto_channel_t g_socket_chan = {

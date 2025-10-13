@@ -6,13 +6,15 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <pthread.h>
+#include <fcntl.h>
+#include <errno.h>
 #include "protocol.h"
 #include "proto_config.h"
 
 #define PORT 8080
-#define BUFFER_SIZE 1024
+#define BUFFER_SIZE 4096
 
-const char *test_str = "111111111111122222222222233333333333444444444444455555555555555555577777777777888888888888888";
+const char *test_str = "123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789123456789";
 
 static uint8_t socket_client_recv_buf[4096];
 
@@ -20,12 +22,17 @@ static uint8_t socket_client_recv_buf[4096];
 int server_socket = 0;
 int client_running = 1;
 
+static pthread_mutex_t client_send_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 int socket_client_send(uint8_t *data, uint16_t len)
 {
-    return send(server_socket, data, len, 0);
+    pthread_mutex_lock(&client_send_mutex);
+    int result = send(server_socket, data, len, 0);
+    pthread_mutex_unlock(&client_send_mutex);
+    return result;
 }
 
-int socket_client_recv_handler(uint8_t *data, uint16_t len)
+int socket_client_recv_handler(uint8_t *data, uint16_t len, uint8_t packet_src)
 {
     printf("Received message from server: %.*s\n", len, data);
     return 0;

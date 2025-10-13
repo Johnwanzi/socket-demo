@@ -16,12 +16,18 @@
 #define proto_debug(fmt, arg...)     printf(fmt, ##arg)
 
 /* Channel define */
-enum {
+typedef enum {
     CHANNEL_SOCKET = 0,
-    CHANNEL_UART,
     CHANNEL_USB,
-};
+    CHANNEL_UART,
+} proto_channel_id_e;
 
+typedef enum {
+    PKT_PASSTHROUGH = 0,
+    PKT_COMMAND_DATA,
+    PKT_FIDO_DATA,
+    PKT_FINDMY_DATA,
+} proto_packet_src_e;
 static inline uint32_t get_time_ms(void)
 {
     struct timeval tv;
